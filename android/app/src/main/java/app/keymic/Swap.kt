@@ -6,7 +6,7 @@ import app.keymic.Mixer.W
  * Persian mode writes an English word as it sounds: «فیچر», «میتینگ». The same sentence is heard again by ears that lean toward
  * English, and where one of them wrote an English word at the same moment that also sounds the same, that word takes the
  * place of its Persian spelling. An everyday Persian word never changes («راستی» once came out as «rusty»), and another word Persian knows changes only when the sounds are equal, so Persian stays Persian.
- * Measured on 37 English words in Persian speech: 17 instead of 0 come out in English, and one comes out as a wrong English word.
+ * Measured on 37 English words in Persian speech: 25 instead of 0 come out in English letters, and one comes out as a wrong English word.
  */
 class Swap(private val english: Set<String>, private val persian: Set<String>, private val everyday: Set<String> = emptySet(), private val loan: Map<String, String> = emptyMap()) {
     companion object {
