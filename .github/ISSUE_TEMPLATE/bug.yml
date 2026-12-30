@@ -1,0 +1,18 @@
+name: Something went wrong
+description: A word lost, a wrong language, a crash, a key in the wrong place
+labels: [bug]
+body:
+  - type: markdown
+    attributes: { value: "Thank you. KeyMic is in beta and your report makes it better. **Please leave out private text and recordings.**" }
+  - type: input
+    attributes: { label: Phone and Android version, placeholder: "Pixel 9, Android 16" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Keyboard app, placeholder: Gboard }
+    validations: { required: true }
+  - type: input
+    attributes: { label: KeyMic version and speech language, placeholder: "2.1, Automatic with English and Persian" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: What you said or did, and what happened, description: A made-up sentence is best. Say if there was noise or music around you. }
+    validations: { required: true }

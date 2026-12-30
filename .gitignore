@@ -1,0 +1,12 @@
+/build/
+android/build/
+android/app/build/
+android/.gradle/
+android/local.properties
+android/signing/
+vendor/
+*.apk
+*.jks
+android/app/src/main/assets/*.bin
+!android/app/src/main/assets/words.gz.bin
+android/app/src/main/jniLibs/

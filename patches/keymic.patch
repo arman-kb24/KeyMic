@@ -1,0 +1,130 @@
+--- a/include/tinyasr.h
++++ b/include/tinyasr.h
+@@ -52,6 +52,10 @@
+ int tinyasr_set_para(tinyasr_models *m, const uint8_t *para, size_t para_len, char *err, size_t err_len);
+ int tinyasr_set_para_file(tinyasr_models *m, const char *para_path, char *err, size_t err_len);
+ void tinyasr_free(tinyasr_models *m);
++/* KeyMic: full passes lean by share (0..1) from their own language toward the model's first one, until set again. */
++void tinyasr_set_lean(const tinyasr_models *m, float share);
++/* KeyMic: how sure one full pass in lang is: the mean log-probability of its tokens (their count in tokens, may be NULL), -99 when it writes nothing. */
++float tinyasr_sure(const tinyasr_models *m, const char *lang, const float *pcm, size_t n, uint32_t *tokens);
+ uint32_t tinyasr_chunk_ms(const tinyasr_models *m); /* 0 for NULL */
+ /* The model's languages: codes its file names ("en", "uz-Cyrl", ...), in its order; the library knows none of its
+  * own. A recognition takes ONE of them: don't join them into a list for tinyasr (that list is for tinylid_detect). Strings valid while the models are loaded; 0 / NULL for NULL or i out of range. */
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -319,6 +319,32 @@
+     }
+ }
+ 
++/// KeyMic: from now on full passes lean by `share` (0..1) from their own language toward the model's first one.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_set_lean(m: *const Models, share: f32) {
++    // SAFETY: m is null or came from tinyasr_load.
++    if let Some(m) = unsafe { m.as_ref() } {
++        m.asr.lean.store(share.to_bits(), core::sync::atomic::Ordering::Relaxed);
++    }
++}
++
++/// KeyMic: how sure one full pass over `pcm` in `lang` is: the mean log-probability of the tokens it writes, their count
++/// in `tokens`. -99 when it writes nothing. Comparing two languages on the same sound tells which one was spoken.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn tinyasr_sure(m: *const Models, lang: *const c_char, pcm: *const f32, n: usize, tokens: *mut u32) -> f32 {
++    // SAFETY: m is null or came from tinyasr_load; lang is null or NUL-terminated; pcm has n samples; tokens is null or writable.
++    unsafe {
++        let Some(m) = m.as_ref() else { return -99.0 };
++        let Ok(l) = m.one_lang(text(lang)) else { return -99.0 };
++        if pcm.is_null() { return -99.0 }
++        let mut x = core::slice::from_raw_parts(pcm, n).to_vec();
++        x.resize(n + crate::session::TAIL, 0.0);
++        let t = m.with_threads(|| m.asr.full(&x, l, crate::DEFAULT_BEAM, true, None));
++        if !tokens.is_null() { *tokens = t.len() as u32 }
++        if t.is_empty() { -99.0 } else { t.iter().map(|t| t.logp).sum::<f32>() / t.len() as f32 }
++    }
++}
++
+ /// Run the bigger steps on up to `threads` threads (0, 1: only the calling one). See `Models::set_threads`.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn tinyasr_set_threads(m: *mut Models, threads: u32) {
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -1329,6 +1329,8 @@
+     out_down: Vec<f32>,
+     zap: Option<crate::zapformer::ZapEncoder>,
+     lang_vec: Vec<Vec<f32>>,
++    /// KeyMic: how far the full passes lean from their language toward the first one (f32 bits, 0..1).
++    pub(crate) lean: core::sync::atomic::AtomicU32,
+     /// tinyasr 4: per-language vector added to the decoder output (empty in older files), so the language code
+     /// reaches the joiner at every step and not only the encoder input
+     lang_dec: Vec<Vec<f32>>,
+@@ -1772,6 +1774,7 @@
+             out_down,
+             zap,
+             lang_vec,
++            lean: core::sync::atomic::AtomicU32::new(0),
+             lang_dec,
+             dec_emb,
+             dec_conv,
+@@ -1841,8 +1844,10 @@
+ 
+     /// Full-context encoder output (frames at 25 Hz x 512) for fbank features (t x 80).
+     pub fn encode_full(&self, feats: &[f32], t: usize, lang: usize) -> (Vec<f32>, usize) {
++        let a = f32::from_bits(self.lean.load(core::sync::atomic::Ordering::Relaxed));
++        let lv: Vec<f32> = self.lang_vec[lang].iter().zip(&self.lang_vec[0]).map(|(x, e)| x + a * (e - x)).collect();
+         if let Some(z) = &self.zap {
+-            return z.encode(feats, t, &self.lang_vec[lang], 0, 0);
++            return z.encode(feats, t, &lv, 0, 0);
+         }
+         let Some(emb) = &self.embed else {
+             return (Vec::new(), 0);
+@@ -1855,8 +1860,7 @@
+             drop(rows);
+             (emb.finish(&x, tc), tc)
+         };
+-        let lv = &self.lang_vec[lang];
+-        e.chunks_exact_mut(lv.len()).for_each(|r| add(r, lv));
++        e.chunks_exact_mut(lv.len()).for_each(|r| add(r, &lv));
+         self.encode(e, tc, None, &[])
+     }
+ 
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -206,6 +206,13 @@
+             self.stream.finish();
+         }
+         self.redecode(true);
++        // KeyMic: what the stream wrote after the last word of the re-decode is on the screen, so it stays, as at a pause
++        // (`end_sentence`); it used to vanish at the end, a single short word most of all.
++        let o0 = self.open0 as f64 / SR as f64;
++        let after = self.open.last().map_or(o0, |w| w.te + 0.04);
++        let last: Vec<String> = self.open[self.open.len().saturating_sub(3)..].iter().map(|w| norm(&w.w)).collect();
++        let extra: Vec<W> = self.stream_words().into_iter().filter(|w| w.t >= after && w.t >= o0 && !(w.t < after + 0.8 && last.contains(&norm(&w.w)))).collect();
++        self.open.extend(extra);
+         self.close_last();
+         self.commit(true);
+         self.stoks.clear();
+@@ -391,11 +398,19 @@
+         // enough speech
+         let wrote = !open.is_empty();
+         let near = |w: &W, l: &[W]| l.iter().any(|o| (o.te - w.te).abs() < 0.5 && norm(&o.w) == norm(&w.w));
+-        if open.len() < prev.len() {
+-            let t1 = open.first().map_or(f64::INFINITY, |w| w.t - 0.1);
+-            let mut keep: Vec<W> = prev.iter().filter(|w| w.te < t1 && (near(w, &self.sure) || (open.is_empty() && self.heard >= HEARD))).cloned().collect();
+-            keep.extend(open);
+-            open = keep;
++        // KeyMic: in noise the model also goes blank in the middle of a sentence, or on a single short word. So a word that two
++        // re-decodes in a row wrote is only ever replaced by other words at its moment, never by nothing.
++        // It must stand in a real gap of the new words (0.6 s): right beside them it is only another spelling of what they say.
++        let free = |w: &W, l: &[W]| {
++            let before = l.iter().filter(|o| o.t <= w.t).map(|o| o.te).fold(f64::NEG_INFINITY, f64::max);
++            let after = l.iter().filter(|o| o.t > w.t).map(|o| o.t).fold(f64::INFINITY, f64::min);
++            after - before >= 0.6 && w.t >= before - 0.02 && w.te <= after - 0.02 && !l.iter().any(|o| (o.t - w.t).abs() < 0.6 && norm(&o.w) == norm(&w.w))
++        };
++        let heard = self.heard >= if final_pass { ONSET } else { HEARD };
++        let keep: Vec<W> = prev.iter().filter(|w| free(w, &open) && (near(w, &self.sure) || (!wrote && heard))).cloned().collect();
++        if !keep.is_empty() {
++            open.extend(keep);
++            open.sort_by(|a, b| a.t.total_cmp(&b.t));
+         }
+         if wrote {
+             self.heard = self.frames(a, b).1.iter().filter(|v| **v).count();

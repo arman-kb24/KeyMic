@@ -1,0 +1,7 @@
+{
+  "name": "KeyMic",
+  "generator": "brand/make.py",
+  "check": "python3 brand/make.py --check",
+  "colors": {"ground": "#D8E2F7", "key": "#FFFFFF", "body": "#2F4A85", "mic": "#2F4A85"},
+  "outputs": ["android/app/src/main/res/drawable/ic_bg.xml", "android/app/src/main/res/drawable/ic_fg.xml", "android/app/src/main/res/drawable/ic_mono.xml", "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"]
+}
