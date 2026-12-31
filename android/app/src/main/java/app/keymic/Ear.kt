@@ -285,7 +285,7 @@ object Ear {
         }
         fun heard(b: ByteArray?): Int { val a = JSONArray(b?.decodeToString() ?: "[]"); return (0 until a.length()).sumOf { i -> val e = a.getJSONObject(i); listOf("words", "open", "tail").sumOf { e.optJSONArray(it)?.length() ?: 0 } } }
         /** Ends [o] where the other language began, and hears everything after that again in [code]. */
-        fun turn(o: Part, c: Change): Part {
+        fun turn(o: Part, c: Change, asked: Boolean = false): Part {      // [asked]: the recogniser itself was asked and found the old words wrong
             val code = c.lang; val least = maxOf(o.done, o.tape.from); val said = c.at - o.base
             // Where the old language wrote nothing before the change, the new one hears that too: a first «Hey» was lost there.
             var at = (if (o.open.none { it.start < said - 0.05 }) maxOf(least, minOf(said, o.tape.now) - 6) else maxOf(said, least)).coerceAtMost(o.tape.now)
@@ -295,6 +295,8 @@ object Ear {
                 val end = behind.last().end + 0.1; val x = o.tape.pcm.copyOfRange(((at - o.tape.from) * RATE).toInt().coerceIn(0, o.tape.pcm.size), ((end - o.tape.from) * RATE).toInt().coerceIn(0, o.tape.pcm.size))
                 if (x.size > RATE * 0.3 && !Tongue.whole(behind.size, ask(o.lang, x), ask(code, x))) { at = end.coerceAtMost(o.tape.now); Log.i("KeyMic", "${behind.size} good words stay") }
             }
+            // A word that stays and still sounds at that place would be heard and written a second time.
+            o.open.lastOrNull { it.start < at - 0.05 }?.let { at = maxOf(at, minOf(it.end, at + 0.6)).coerceAtMost(o.tape.now) }
             val rest = Tape().also { it.pcm = o.tape.pcm; it.from = o.tape.from; it.cut(at) }.pcm
             val kept = o.open.filter { it.start < at - 0.05 }
             Log.i("KeyMic", "from ${o.lang} to $code: heard ${"%.1f".format(o.tape.now)} s, it began at ${"%.1f".format(at)}, ${kept.size} of ${o.open.size} open words stay")
@@ -308,7 +310,7 @@ object Ear {
             Packs.spoke(ctx, code)
             val again = if (n.session != 0L && rest.isNotEmpty()) { n.tape.add(rest); Asr.push(n.session, rest, rest.size) } else null
             // The old words go only when the new language heard something in their place. Noise once passed for another language and took them away.
-            if (json != null && lost > 0 && heard(again) * 2 < lost) {
+            if (json != null && lost > 0 && (heard(again) == 0 || !asked && heard(again) * 2 < lost)) {
                 Log.i("KeyMic", "$code wrote ${heard(again)} words for $lost: the old ones stay")
                 r.listener.onText(stay!!); r.listener.onTongue(at + rest.size / RATE.toDouble())
                 if (n.session != 0L) Asr.close(n.session)
@@ -342,7 +344,7 @@ object Ear {
             // Someone who speaks Persian for a while and ends in English must keep the Persian. The whole stretch once turned into English there.
             val stand = o.open.filter { it.start >= from - 0.05 }
             if (!early && !Tongue.whole(stand.size, all[0], all.first { it.code == code })) return judge(o, true)
-            return turn(o, Change(o.base + from, code)).also { it.mark = it.tape.now }
+            return turn(o, Change(o.base + from, code), true).also { it.mark = it.tape.now }
         }
         try {
             val first = if (auto) Packs.lastSpoken(ctx).let { l -> if (l in among) l else among.first() } else choice.substringAfter(':')
