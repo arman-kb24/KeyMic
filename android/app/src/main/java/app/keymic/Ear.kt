@@ -295,8 +295,6 @@ object Ear {
                 val end = behind.last().end + 0.1; val x = o.tape.pcm.copyOfRange(((at - o.tape.from) * RATE).toInt().coerceIn(0, o.tape.pcm.size), ((end - o.tape.from) * RATE).toInt().coerceIn(0, o.tape.pcm.size))
                 if (x.size > RATE * 0.3 && !Tongue.whole(behind.size, ask(o.lang, x), ask(code, x))) { at = end.coerceAtMost(o.tape.now); Log.i("KeyMic", "${behind.size} good words stay") }
             }
-            // A word that stays and still sounds at that place would be heard and written a second time.
-            o.open.lastOrNull { it.start < at - 0.05 }?.let { at = maxOf(at, minOf(it.end, at + 0.6)).coerceAtMost(o.tape.now) }
             val rest = Tape().also { it.pcm = o.tape.pcm; it.from = o.tape.from; it.cut(at) }.pcm
             val kept = o.open.filter { it.start < at - 0.05 }
             Log.i("KeyMic", "from ${o.lang} to $code: heard ${"%.1f".format(o.tape.now)} s, it began at ${"%.1f".format(at)}, ${kept.size} of ${o.open.size} open words stay")
