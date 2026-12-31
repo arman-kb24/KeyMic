@@ -62,7 +62,7 @@ KeyMic is an early project and comes [without warranty](LICENSE). Please do not 
 - It is tuned for Gboard. Other keyboards get a general placement that is less tested.
 - In automatic mode the language is checked at every pause, so the right words can appear a moment after you stop. Changing language without any pause takes two to four seconds to notice.
 - Street noise and music are usually fine. Another person speaking as loudly as you is not: their words may be typed too.
-- Single English words inside a Persian sentence sometimes stay in Persian letters.
+- Single English words inside a Persian sentence sometimes stay in Persian letters, and now and then the speech model hears nothing in one, so it is missing.
 - An English phrase inside Persian appears when the sentence ends, and a word at its edge is sometimes wrong.
 - The other language packs come straight from TinyASR. We have not tested each of them.
 

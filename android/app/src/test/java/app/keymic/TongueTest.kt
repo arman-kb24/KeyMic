@@ -56,4 +56,13 @@ class TongueTest {
     @Test fun whenNobodyWroteTheLanguageStays() = assertEquals("fa", Tongue.judge(h("fa:-9900:0 en:-9900:0"), "fa"))
     @Test fun aNearTieStaysWithTheLanguageInUse() = assertEquals("fa", Tongue.judge(h("fa:-60:3 en:-40:3"), "fa"))
     @Test fun aSureLanguageAsksNobodyElse() { assertTrue(Tongue.plain(Tongue.Heard("fa", -21, 10))); assertTrue(!Tongue.plain(Tongue.Heard("fa", -6, 2))); assertTrue(!Tongue.plain(Tongue.Heard("fa", -325, 9))) }
+    @Test fun goodWordsAreNeverTakenAwayByAnotherLanguage() {              // ten Persian words and an English end in one breath
+        assertTrue(!Tongue.whole(10, h("fa:-60:14")[0], h("en:-20:12")[0])); assertTrue(!Tongue.whole(3, h("fa:-90:5")[0], h("en:-10:9")[0]))
+    }
+    @Test fun aPoorGuessOrNothingMayBeWrittenAgain() {
+        assertTrue(Tongue.whole(0, h("fa:-9900:0")[0], h("en:-90:4")[0])); assertTrue(Tongue.whole(1, h("fa:-50:2")[0], h("en:-40:3")[0])); assertTrue(Tongue.whole(3, h("fa:-170:4")[0], h("en:-30:8")[0]))
+    }
+    @Test fun aCommonWordBeatsARareOne() {
+        assertEquals("en", Tongue.common("fa", 9000, "en", 40)); assertEquals("fa", Tongue.common("en", null, "fa", 60)); assertNull(Tongue.common("fa", 200, "en", 300)); assertNull(Tongue.common("fa", 9000, "en", null))
+    }
 }

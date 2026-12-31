@@ -58,6 +58,16 @@ class Tongue(val lang: String) {
          * this also works on one single word, where the detector is blind. When two languages wrote something, [now], the one in use, is believed a little more.
          */
         fun judge(all: List<Heard>, now: String): String = all.filter { it.pieces > 0 }.maxByOrNull { it.sure + if (it.code == now) 60 else 0 }?.code ?: now
+        /**
+         * May the whole stretch be written again in the other language? Only when hardly anything stands there, or when the old
+         * words were a poor guess and the new language is sure. Good words are never taken away: then only the sound after the last of them is asked.
+         */
+        fun whole(words: Int, old: Heard, new: Heard) = words <= 1 || old.pieces == 0 || old.sure < -120 && new.sure > -60 && new.pieces >= old.pieces
+        /** Both languages claim one short word: the one in which it is a common word wins («yes» against «یاس»). Null when that settles nothing. Ranks count from 0, null is unknown. */
+        fun common(now: String, nowRank: Int?, other: String, otherRank: Int?): String? {
+            val a = nowRank ?: 40_000; val b = otherRank ?: 40_000
+            return if (minOf(a, b) > 3000) null else if (a * 5 < b) now else if (b * 5 < a) other else null
+        }
         const val RATE = 16000.0; const val SURE = 55; const val MUTE = 45; const val MAYBE = 40
     }
 }

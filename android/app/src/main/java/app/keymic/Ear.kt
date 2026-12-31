@@ -43,6 +43,7 @@ object Asr {
 object Ear {
     private const val RATE = 16000
     private const val STEP = 1600                       // 100 ms
+    private const val LEAD = 4800                       // silence put before a short stretch that is heard again
     private const val QUIET_MS = 20_000L                // nobody speaks for this long: the mic closes by itself
     private const val KEEP_MS = 120_000L
     private val hand = Handler(HandlerThread("asr").apply { start() }.looper)
@@ -62,7 +63,8 @@ object Ear {
         return said
     }
 
-    private var swap: Swap? = null
+    private var swap: Swap? = null                      // only while Persian is written
+    private var lists: Swap? = null
     /** The English words of a finished sentence in English letters. A slow phone stops asking after a second and a half. */
     private fun letters(tape: Tape, first: List<Mixer.W>, to: Double): List<Mixer.W> {
         val s = swap ?: return first; val n = ((to - tape.from) * RATE).toInt().coerceIn(0, tape.pcm.size)
@@ -74,14 +76,26 @@ object Ear {
         return out
     }
 
+    private fun ask(lang: String, x: FloatArray) = Asr.sure(models, lang, x, x.size)!!.decodeToString().split(" ").let { Tongue.Heard(lang, it[0].toInt(), it[1].toInt()) }
+    /** A short stretch with a room's quiet around it: 0.3 s before and 0.5 s after. Measured on single words, bare ones came out blank and these did not. */
+    private fun framed(x: FloatArray) = FloatArray(LEAD + x.size + RATE / 2) { i -> if (i in LEAD until LEAD + x.size) x[i - LEAD] else ((i * 7919L % 13) - 6) / 6f * 2e-4f }
+    /** One English word alone in a hole: only a known word that English is sure of and Persian hears nothing in. */
+    private fun loneWord(x: FloatArray, w: Mixer.W): Boolean {
+        if (swap?.knows(w.text) != true) return false
+        val e = ask("en", x); return e.pieces > 0 && e.sure > -100 && ask("fa", x).pieces == 0
+    }
+
     private fun english(tape: Tape, first: List<Mixer.W>, to: Double): List<Mixer.W> {
         var out = first
         for (h in Mixer.holes(first, tape.from, minOf(to, tape.now))) {
             val a = ((h.from - tape.from) * RATE).toInt().coerceIn(0, tape.pcm.size); val b = ((h.to - tape.from) * RATE).toInt().coerceIn(a, tape.pcm.size)
-            val t = System.currentTimeMillis(); val said = hear("en", 0f, tape.pcm.copyOfRange(a, b), h.from)
+            val t = System.currentTimeMillis(); var x = tape.pcm.copyOfRange(a, b); var said = hear("en", 0f, x, h.from)
+            // Cut out bare, a short word often comes out blank («workshop»); with a little silence around it the model writes it.
+            if (said.isEmpty() && x.size > RATE * 0.3) { x = framed(x); said = hear("en", 0f, x, h.from - LEAD / RATE.toDouble()) }
             // English mode makes «I got it» of mumbled Persian too, so the detector must also call it English.
-            val sure = said.size < 2 || Asr.lidDetect(lid, tape.pcm.copyOfRange(a, b), b - a, "en,fa", 0.2f)?.decodeToString()?.startsWith("en") != false
-            if (sure) out = Mixer.fill(out, h, said)
+            val lone = said.size == 1 && loneWord(x, said[0])
+            val sure = lone || said.size < 2 || Asr.lidDetect(lid, tape.pcm.copyOfRange(a, b), b - a, "en,fa", 0.2f)?.decodeToString()?.startsWith("en") != false
+            if (sure) out = Mixer.fill(out, h, said, lone)
             Log.i("KeyMic", "a hole of ${(b - a) * 10 / RATE / 10f} s heard in ${System.currentTimeMillis() - t} ms: ${said.size} English words${if (sure) "" else ", but it is Persian"}")
         }
         return out
@@ -143,7 +157,7 @@ object Ear {
         hand.post { recognise(app, r, choice) }
     }
 
-    private fun words(ctx: Context) = GZIPInputStream(ctx.assets.open("words.gz.bin")).use { it.readBytes().decodeToString() }.split("\n\n").let { Swap(it[0].lines().toHashSet(), it[1].lines().toHashSet(), it[1].lines().take(6000).toHashSet(), it.getOrElse(2) { "" }.lines().filter { '\t' in it }.associate { l -> l.substringBefore('\t') to l.substringAfter('\t') }) }
+    private fun words(ctx: Context) = GZIPInputStream(ctx.assets.open("words.gz.bin")).use { it.readBytes().decodeToString() }.split("\n\n").let { Swap(it[0].lines().toHashSet(), it[1].lines().toHashSet(), it[1].lines().take(6000).toHashSet(), it.getOrElse(2) { "" }.lines().filter { '\t' in it }.associate { l -> l.substringBefore('\t') to l.substringAfter('\t') }).rank(it[0].lines() to it[1].lines()) }
 
     /** Unpack the model once, ahead of the first tap. */
     fun prepare(ctx: Context) { val app = ctx.applicationContext; hand.post { try { Packs.all(app); file(app, "${Packs.BUILT_IN}.tzf"); file(app, "silero_vad.onnx"); file(app, "tinylid.bin") } catch (e: Exception) { Log.e("KeyMic", "unpack", e) } } }
@@ -248,7 +262,7 @@ object Ear {
         fun begin(id: String, code: String, base: Double): Part {
             open(ctx, id); val two = code != "en" && Packs.of(ctx, id)?.langs?.contains("en") == true
             if (two) nosed(ctx)
-            swap = if (code == "fa" && two) swap ?: words(ctx) else null
+            swap = if (code == "fa" && two) lists ?: words(ctx).also { lists = it } else null
             val s = if (models != 0L) Asr.open(models, code) else 0L
             if (s == 0L) { Log.e("KeyMic", "asr: " + Asr.lastError()?.decodeToString()); r.stop = "engine" }
             r.lang = code
@@ -274,7 +288,14 @@ object Ear {
         fun turn(o: Part, c: Change): Part {
             val code = c.lang; val least = maxOf(o.done, o.tape.from); val said = c.at - o.base
             // Where the old language wrote nothing before the change, the new one hears that too: a first «Hey» was lost there.
-            val at = (if (o.open.none { it.start < said - 0.05 }) maxOf(least, minOf(said, o.tape.now) - 6) else maxOf(said, least)).coerceAtMost(o.tape.now); val rest = Tape().also { it.pcm = o.tape.pcm; it.from = o.tape.from; it.cut(at) }.pcm
+            var at = (if (o.open.none { it.start < said - 0.05 }) maxOf(least, minOf(said, o.tape.now) - 6) else maxOf(said, least)).coerceAtMost(o.tape.now)
+            // The place of the change is a guess. Good words behind it are kept, and the other language starts after them.
+            val behind = o.open.filter { it.start >= at - 0.05 }
+            if (behind.size > 1 && models != 0L && Packs.of(ctx, o.pack)?.langs?.contains(code) == true) {
+                val end = behind.last().end + 0.1; val x = o.tape.pcm.copyOfRange(((at - o.tape.from) * RATE).toInt().coerceIn(0, o.tape.pcm.size), ((end - o.tape.from) * RATE).toInt().coerceIn(0, o.tape.pcm.size))
+                if (x.size > RATE * 0.3 && !Tongue.whole(behind.size, ask(o.lang, x), ask(code, x))) { at = end.coerceAtMost(o.tape.now); Log.i("KeyMic", "${behind.size} good words stay") }
+            }
+            val rest = Tape().also { it.pcm = o.tape.pcm; it.from = o.tape.from; it.cut(at) }.pcm
             val kept = o.open.filter { it.start < at - 0.05 }
             Log.i("KeyMic", "from ${o.lang} to $code: heard ${"%.1f".format(o.tape.now)} s, it began at ${"%.1f".format(at)}, ${kept.size} of ${o.open.size} open words stay")
             fun commit(l: List<Mixer.W>) = JSONArray().put(JSONObject().put("type", "commit").put("words", Mixer.json(l))).toString()
@@ -302,17 +323,26 @@ object Ear {
         /** At a pause: was the stretch since the last one really in this language? If not, it is heard again in the right one. */
         fun judge(o: Part, early: Boolean = false): Part {
             if (!early) o.pause = false
-            val from = maxOf(o.mark, o.tape.from, o.tape.now - 9, if (early) maxOf(o.done, o.open.lastOrNull()?.end ?: 0.0) else 0.0); val y = o.tape.last(o.tape.now - from); var x = voiced(y, 1); if (!early && o.tape.now - from > 0.6) o.mark = o.tape.now
+            val from = maxOf(o.mark, o.tape.from, o.tape.now - 9, if (early) maxOf(o.done, o.open.lastOrNull()?.end ?: 0.0) else 0.0); val y = o.tape.last(o.tape.now - from); var x = framed(voiced(y, 0)); if (!early && o.tape.now - from > 0.6) o.mark = o.tape.now
             val others = (Packs.of(ctx, o.pack)?.let { Packs.langs(ctx, it) } ?: emptyList()).filter { it != o.lang && it in among }
-            if (others.isEmpty() || x.size < RATE * 0.3) return o
+            if (others.isEmpty() || x.size - LEAD - RATE / 2 < RATE * 0.3) return o
             val t = System.currentTimeMillis()
-            fun ask(code: String) = Asr.sure(models, code, x, x.size)!!.decodeToString().split(" ").let { Tongue.Heard(code, it[0].toInt(), it[1].toInt()) }
-            val all = arrayListOf(ask(o.lang)); if (!Tongue.plain(all[0])) others.mapTo(all) { ask(it) }
+            val all = arrayListOf(ask(o.lang, x)); if (!Tongue.plain(all[0])) others.mapTo(all) { ask(it, x) }
             // A short word can come out blank with one length of silence before it and not with another: one more try.
-            if (!early && all.none { it.pieces > 0 }) { x = voiced(y, 5); all.clear(); all.add(ask(o.lang)); others.mapTo(all) { ask(it) } }
-            val code = Tongue.judge(all, o.lang).let { c -> if (early && all.none { it.code == c && it.pieces >= 2 }) o.lang else c }
+            if (!early && all.none { it.pieces > 0 }) { x = voiced(y, 5); all.clear(); all.add(ask(o.lang, x)); others.mapTo(all) { ask(it, x) } }
+            var code = Tongue.judge(all, o.lang).let { c -> if (early && all.none { it.code == c && it.pieces >= 2 }) o.lang else c }
             Log.i("KeyMic", "${if (early) "silent" else "pause"} at ${"%.1f".format(o.base + o.tape.now)}: ${all.joinToString { "${it.code} ${it.sure} (${it.pieces})" }} in ${System.currentTimeMillis() - t} ms")
-            return if (code == o.lang) o else turn(o, Change(o.base + from, code)).also { it.mark = it.tape.now }
+            // One short word that both languages claim: how common it is in each of them decides.
+            val two = all.filter { it.pieces in 1..5 }
+            if (!early && all.size == 2 && two.size == 2 && x.size < RATE * 2.3 && all.map { it.code }.toSet() == setOf("en", "fa")) {
+                val w = (lists ?: words(ctx).also { lists = it }); val said = all.map { hear(it.code, 0f, x, 0.0) }
+                if (said.all { it.size == 1 }) Tongue.common(all[0].code, w.rankOf(all[0].code, said[0][0].text), all[1].code, w.rankOf(all[1].code, said[1][0].text))?.let { code = it; Log.i("KeyMic", "one word for both: $it") }
+            }
+            if (code == o.lang) return o
+            // Someone who speaks Persian for a while and ends in English must keep the Persian. The whole stretch once turned into English there.
+            val stand = o.open.filter { it.start >= from - 0.05 }
+            if (!early && !Tongue.whole(stand.size, all[0], all.first { it.code == code })) return judge(o, true)
+            return turn(o, Change(o.base + from, code)).also { it.mark = it.tape.now }
         }
         try {
             val first = if (auto) Packs.lastSpoken(ctx).let { l -> if (l in among) l else among.first() } else choice.substringAfter(':')

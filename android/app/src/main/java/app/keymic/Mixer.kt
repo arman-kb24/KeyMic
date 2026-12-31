@@ -29,15 +29,15 @@ object Mixer {
     }
 
     /** Puts [english], heard in [hole], in its place. Persian words around it stay; only a scrap of one or two short words that ends the text right where the phrase ends was Persian's guess at the phrase, and goes. */
-    fun fill(l: List<W>, hole: Hole, english: List<W>): List<W> {
+    fun fill(l: List<W>, hole: Hole, english: List<W>, lone: Boolean = false): List<W> {
         if (english.any { w -> w.text.any { it.isLetter() && it !in 'a'..'z' && it !in 'A'..'Z' } }) return l
         val next = hole.to - REACH                                      // where the hole really ended
         val before = l.filter { it.start < hole.from + 0.06 }; var after = l.drop(before.size)
-        val scrap = after.isNotEmpty() && after.size <= 2 && after.last().end <= hole.to + 0.05 && english.isNotEmpty() && english.last().end > after.first().start
+        val scrap = !lone && after.isNotEmpty() && after.size <= 2 && after.last().end <= hole.to + 0.05 && english.isNotEmpty() && english.last().end > after.first().start
         if (scrap) after = emptyList()
         // Past the hole English hears the next Persian word and makes something of it: that is not the phrase.
         val phrase = if (after.isEmpty()) english else english.filter { it.start < next - 0.02 }
-        if (phrase.size < LEAST) return l
+        if (phrase.size < if (lone) 1 else LEAST) return l
         return before + (if (after.isEmpty()) phrase else phrase.dropLast(1) + phrase.last().let { it.copy(text = it.text.trimEnd('.')) }) + after
     }
 }

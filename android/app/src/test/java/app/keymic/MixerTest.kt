@@ -29,4 +29,5 @@ class MixerTest {
         val h = Mixer.holes(fa, 16.0, 23.0)[0]
         assertEquals("ولی a completely English sentence بعدش دوباره فارسی", s(Mixer.fill(fa, h, en(19.6, 0.55, "a", "completely", "English", "sentence.") + W("Bye-bye", 22.05, 22.2))))
     }
+    @Test fun aKnownWordAloneFillsItsHole() { val fa = listOf(W("یه", 0.2, 0.4), W("گذاشتیم", 1.4, 1.9)); assertEquals("یه workshop گذاشتیم", s(Mixer.fill(fa, Hole(0.35, 1.65), en(0.6, 0.6, "workshop."), true))) }
 }

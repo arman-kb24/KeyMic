@@ -43,6 +43,12 @@ class Swap(private val english: Set<String>, private val persian: Set<String>, p
         latin(w.text) && w.text.lowercase().filter { it in 'a'..'z' || it == '\'' } in english && (names || !w.text[0].isUpperCase() || i == 0 || ear[i - 1].text.last() in ".?!")
     }
 
+    private val ranks = HashMap<String, Int>()
+    /** The place of a word among the commonest of its language; both lists come in that order. */
+    fun rank(lists: Pair<List<String>, List<String>>): Swap { lists.first.forEachIndexed { i, w -> ranks.putIfAbsent("en:$w", i) }; lists.second.forEachIndexed { i, w -> ranks.putIfAbsent("fa:$w", i) }; return this }
+    fun rankOf(lang: String, w: String) = ranks[lang + ":" + w.replace(marks, "").lowercase()]
+    /** Is it an English word at all, and longer than a mumble? */
+    fun knows(w: String) = w.count { it.isLetter() } >= 4 && w.lowercase().filter { it in 'a'..'z' || it == '\'' } in english
     private fun known(w: W): W? {
         val raw = w.text.replace(marks, "").replace("\u200c", ""); val mark = marks.find(w.text)!!.value
         loan[raw]?.let { return w.copy(text = it + mark) }
