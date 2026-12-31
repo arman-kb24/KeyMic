@@ -23,8 +23,18 @@ class Transcript(private var glue: Boolean) {
      *  space only when the cursor stands right after a word ([after]). */
     fun letGo(after: Boolean) { if (live.isNotEmpty()) { live = ""; from = seen - 0.05; same = word }; typed = false; glue = after }
 
+    private val last = ArrayDeque<String>()      // the last finished words
+    private var seam = emptyList<String>()       // what stood before a change of language, until the first sentence after it is finished
+
+    /** Cut off in the middle of a sentence the model already guesses its next words, and hears them again after the change: «… حرف می‌زنم. حرف می‌زنم و …». How many words of [a] stand there already. */
+    private fun twice(a: JSONArray?): Int {
+        val new = List(minOf(3, a?.length() ?: 0)) { bare(a!!.getJSONObject(it).optString("text")) }
+        return (new.size downTo 1).firstOrNull { k -> k <= seam.size && seam.takeLast(k) == new.take(k) } ?: 0
+    }
+    private fun bare(w: String) = w.trim('،', '.', '؟', '!', ',', '?')
+
     /** Another language began [at] seconds in, and the times of its words start again from there. */
-    fun restart(at: Double) { from = maxOf(0.0, from - at); seen = maxOf(0.0, seen - at); same = "" }
+    fun restart(at: Double) { from = maxOf(0.0, from - at); seen = maxOf(0.0, seen - at); same = ""; seam = last.toList() }
 
     fun edits(json: String): Edit {
         val a = try { JSONArray(json) } catch (_: Exception) { return Edit(0, "") }
@@ -35,11 +45,12 @@ class Transcript(private var glue: Boolean) {
             val ev = a.getJSONObject(i)
             when (ev.optString("type")) {
                 "commit" -> {
-                    val t = words(ev.optJSONArray("words"))
+                    val w = ev.optJSONArray("words"); val t = words(w, twice(w)); if ((w?.length() ?: 0) > 0) seam = emptyList()
+                    for (k in 0 until (w?.length() ?: 0)) { last.addLast(bare(w!!.getJSONObject(k).optString("text"))); if (last.size > 3) last.removeFirst() }
                     open = ""
                     if (t.isNotEmpty()) { done.append(lead()).append(t); typed = true }
                 }
-                "partial" -> open = join(words(ev.optJSONArray("open")), ev.optJSONArray("tail"))
+                "partial" -> { val w = ev.optJSONArray("open"); val x = ev.optJSONArray("tail"); val n = (w?.length() ?: 0) > 0; open = join(words(w, twice(w)), x, if (n) 0 else twice(x)) }
             }
         }
         val o = open ?: return Edit(0, "")
@@ -52,18 +63,18 @@ class Transcript(private var glue: Boolean) {
 
     private fun lead() = if (typed || glue) " " else ""
 
-    private fun join(open: String, tail: JSONArray?): String {
-        val t = words(tail)
+    private fun join(open: String, tail: JSONArray?, skip: Int = 0): String {
+        val t = words(tail, skip)
         val tight = tail != null && tail.length() > 0 && tail.getJSONObject(0).let { it.optBoolean("join") && it.optDouble("start", 0.0) >= from }
         return if (open.isEmpty()) t else if (t.isEmpty()) open else if (tight) open + t else "$open $t"
     }
 
-    private fun words(a: JSONArray?): String {
+    private fun words(a: JSONArray?, skip: Int = 0): String {
         val b = StringBuilder()
-        for (i in 0 until (a?.length() ?: 0)) {
+        for (i in skip until (a?.length() ?: 0)) {
             val w = a!!.getJSONObject(i)
             if (w.optDouble("start", 0.0) < from) continue
-            val bare = w.optString("text").trim('،', '.', '؟', '!', ',', '?')
+            val bare = bare(w.optString("text"))
             if (same.isNotEmpty() && bare == same && w.optDouble("start", 0.0) < from + 0.5) continue
             word = bare
             seen = maxOf(seen, w.optDouble("end", 0.0))

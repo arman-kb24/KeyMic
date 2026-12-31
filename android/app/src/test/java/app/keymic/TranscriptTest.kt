@@ -70,4 +70,14 @@ class TranscriptTest {
         t.edits("""[{"type":"partial","open":[${w("وسط", 1.0)},${w("چت", 1.5)}],"tail":[]}]"""); t.letGo(true)
         assertEquals(Edit(0, " مثلا"), t.edits("""[{"type":"partial","open":[${w("وسط", 1.0)},${w("چت،", 1.8)},${w("مثلا", 2.2)}],"tail":[]}]"""))
     }
+    @Test fun wordsGuessedBeforeAChangeAreNotWrittenTwice() {
+        val t = Transcript(false)
+        put(t, """[{"type":"commit","words":${words("دارم فارسی حرف می‌زنم.")}}]"""); t.restart(1.5); t.restart(0.5)     // the language in between wrote nothing
+        put(t, open("حرف می‌زنم")); assertEquals("دارم فارسی حرف می‌زنم.", field)
+        put(t, open("حرف می‌زنم و میگم", "که")); assertEquals("دارم فارسی حرف می‌زنم. و میگم که", field)
+        put(t, commit("حرف می‌زنم و میگم که", "حرف")); assertEquals("دارم فارسی حرف می‌زنم. و میگم که حرف", field)
+    }
+    @Test fun withoutAChangeARepeatedWordIsWritten() {
+        val t = Transcript(false); put(t, commit("نه نه")); put(t, commit("نه بابا", "")); assertEquals("نه نه نه بابا", field)
+    }
 }
